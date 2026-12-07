@@ -1,13 +1,16 @@
 import swisseph as s, json, datetime as dt
 from scipy.optimize import brentq
 F=s.FLG_MOSEPH|s.FLG_SPEED
-names=['Sol','Luna','Mercurio','Venus','Marte','Júpiter','Saturno','Urano','Neptuno','Plutón','Nodo norte']
-ids=list(range(10))+[s.MEAN_NODE]
+names=['Sol','Luna','Mercurio','Venus','Marte','Júpiter','Saturno','Urano','Neptuno','Plutón','Nodo norte','Nodo sur']
+ids=list(range(10))+[s.MEAN_NODE,-1]
 signs='Aries Tauro Géminis Cáncer Leo Virgo Libra Escorpio Sagitario Capricornio Acuario Piscis'.split()
 areas=['identidad','recursos y dinero','comunicación y aprendizaje','hogar y familia','creatividad','rutinas y bienestar','alianzas','recursos compartidos','estudios y horizontes','profesión','redes y proyectos','descanso e introspección']
-themes=['identidad','emociones','comunicación','afecto y valores','acción','crecimiento','estructura','innovación','imaginación','transformación','dirección vital']
+themes=['identidad','emociones','comunicación','afecto y valores','acción','crecimiento','estructura','innovación','imaginación','transformación','dirección vital','patrones adquiridos']
 asp={0:'conjunción',60:'sextil',90:'cuadratura',120:'trígono',180:'oposición'}
-def pos(j,i):return s.calc_ut(j,i,F)[0]
+def pos(j,i):
+ if i==-1:
+  x=list(s.calc_ut(j,s.MEAN_NODE,F)[0]);x[0]=(x[0]+180)%360;return x
+ return s.calc_ut(j,i,F)[0]
 def angle(x):return (x+180)%360-180
 def stamp(j):
  y,m,d,h=s.revjul(j-0.25);return (dt.datetime(y,m,d)+dt.timedelta(hours=h)).strftime('%Y-%m-%d %H:%M')
@@ -50,7 +53,7 @@ for k in range(int(end-start)):
      f=angle(v[0]-t-q);g=angle(w[0]-t-q)
      if f*g<0 and abs(f-g)<30:
       root=brentq(lambda u:angle(pos(u,body)[0]-t-q),l,r)
-      add(root,f'{names[i]} {asp[abs(q)]} {tn[z]} natal · {themes[i]} y {themes[z] if z<11 else ("identidad" if z==11 else "profesión")}; '+('revisar tensiones y ajustar' if abs(q) in [90,180] else 'integrar y explorar posibilidades'))
+      add(root,f'{names[i]} {asp[abs(q)]} {tn[z]} natal · {themes[i]} y {themes[z] if z<len(names) else ("identidad" if z==len(names) else "profesión")}; '+('revisar tensiones y ajustar' if abs(q) in [90,180] else 'integrar y explorar posibilidades'))
    if v[3]*w[3]<0:
     root=brentq(lambda u:pos(u,body)[3],l,r);add(root,names[i]+(' inicia retrogradación' if w[3]<0 else ' retoma movimiento directo'))
    if int(v[0]//30)!=int(w[0]//30):
@@ -73,6 +76,19 @@ for fn,label in [(s.sol_eclipse_when_glob,'Eclipse solar'),(s.lun_eclipse_when,'
    v=abs(angle(x-t));q=min(asp,key=lambda q:abs(v-q))
    if abs(v-q)<=3:close.append(f'{asp[q]} {tn[k]} natal')
   add(j,f'{label} · {zodiac(x)} · casa {h}: {areas[h-1]}'+(' · '+', '.join(close) if close else ' · sin aspecto mayor natal dentro de 3°'));j+=1
-for k in days:days[k].sort()
+for k in days:
+ y,m,d=map(int,k.split('-'));j=s.julday(y,m,d,18)
+ for i,body in enumerate(ids):
+  x=pos(j,body)[0];h=house(x,c)
+  if i!=1:days[k].append(f'{names[i]} en casa natal {h} · {themes[i]} en {areas[h-1]}')
+  if i==1:continue
+  for z,t in enumerate(targets):
+   v=abs(angle(x-t));q=min(asp,key=lambda q:abs(v-q));orb=abs(v-q)
+   if orb<=1:
+    days[k].append(f'Activo · {names[i]} {asp[q]} {tn[z]} natal · orbe {orb:.2f}° · {areas[h-1]}')
+ days[k].sort()
+assert len(days)==396
+assert len(returns)==2
+assert all(days.values())
 with open('astro-data.js','w',encoding='utf8') as f:f.write('window.ASTRO_DATA='+json.dumps({'natal':describe(n),'retornos':returns,'dias':days},ensure_ascii=False,separators=(',',':'))+';')
 print(len(days),sum(map(len,days.values())))
