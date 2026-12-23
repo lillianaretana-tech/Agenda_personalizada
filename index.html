@@ -125,7 +125,64 @@ let owner=null,ready=false,timer=null,writing=false,pending=false,baseline=null;
 const dirtyKey='liliana-agenda-dirty';
 function queueCloud(){localStorage.setItem(dirtyKey,'1');pending=true;clearTimeout(timer);timer=setTimeout(flushCloud,700);$('cloudStatus').textContent='Guardado local · pendiente de sincronizar'}
 async function flushCloud(){if(!ready||!owner||writing||!pending)return;writing=true;pending=false;let snapshot=JSON.stringify(db);try{let q=client.from('agenda_liliana_state');let result=baseline?await q.update({data:JSON.parse(snapshot),updated_at:new Date().toISOString()}).eq('user_id',owner).eq('updated_at',baseline).select('updated_at').maybeSingle():await q.insert({user_id:owner,data:JSON.parse(snapshot)}).select('updated_at').single();if(result.error||!result.data)throw Error('Conflicto o conexión');baseline=result.data.updated_at;if(!pending&&snapshot===JSON.stringify(db))localStorage.removeItem(dirtyKey);$('cloudStatus').textContent='✓ Sincronizado'}catch(e){pending=true;$('cloudStatus').textContent='Guardado local · sincronización pendiente. Reabre la agenda para revisar.'}finally{writing=false;if(pending&&snapshot!==JSON.stringify(db))queueCloud()}}
-async function enterAgenda(session){if(!session||session.user.email.toLowerCase()!=='iretana@yahoo.com'){if(session)await client.auth.signOut();return false}owner=session.user.id;let result=await client.from('agenda_liliana_state').select('data,updated_at').eq('user_id',owner).maybeSingle();if(result.error)throw result.error;let remote=result.data;let localHas=Object.keys(db.days).length||db.notes.length||db.intent||Object.keys(db.pendingTasks||{}).length;let dirty=localStorage.getItem(dirtyKey);if(remote){baseline=remote.updated_at;if(localHas&&JSON.stringify(db)!==JSON.stringify(remote.data)&&(dirty||!localStorage.getItem('liliana-agenda-cloud-seen'))){if(confirm('Hay anotaciones locales distintas de la nube. ¿Conservar las locales y añadir los datos de la nube que falten? Pulsa Cancelar para usar la versión de la nube. Se guardará un respaldo local de ambas.')){localStorage.setItem('liliana-agenda-conflict-cloud',JSON.stringify(remote.data));db={...remote.data,...db,pendingTasks:mergePendingTasks(remote.data.pendingTasks,db.pendingTasks),days:{...remote.data.days,...db.days},notes:[...remote.data.notes,...db.notes.filter(n=>!remote.data.notes.some(r=>JSON.stringify(r)===JSON.stringify(n))) ]};pending=true}else{localStorage.setItem('liliana-agenda-conflict-local',JSON.stringify(db));db=remote.data;localStorage.removeItem(dirtyKey)}}else{db=remote.data;localStorage.removeItem(dirtyKey)}}else{pending=true}localStorage.setItem('liliana-agenda-v1',JSON.stringify(db));localStorage.setItem('liliana-agenda-cloud-seen','1');ready=true;$('agendaLogin').hidden=true;$('cloudStatus').textContent='✓ Conectada';render();if(pending)await flushCloud();return true}
+const localConflictBackup='liliana-agenda-conflict-local';
+const taskRecoveryKey='liliana-agenda-recovered-pending-v1';
+function recoverPendingTasks(){
+  if(localStorage.getItem(taskRecoveryKey))return {};
+  try{return JSON.parse(localStorage.getItem(localConflictBackup))?.pendingTasks||{};}
+  catch{return {};}
+}
+function agendaWithoutTasks(agenda){
+  const {pendingTasks,...rest}=agenda;
+  return JSON.stringify(rest);
+}
+async function enterAgenda(session){
+  if(!session||session.user.email.toLowerCase()!=='iretana@yahoo.com'){
+    if(session)await client.auth.signOut();
+    return false;
+  }
+  owner=session.user.id;
+  const result=await client.from('agenda_liliana_state').select('data,updated_at').eq('user_id',owner).maybeSingle();
+  if(result.error)throw result.error;
+  const remote=result.data;
+  const recovery= recoverPendingTasks();
+  if(remote){
+    baseline=remote.updated_at;
+    const cloud=remote.data;
+    const local=db;
+    const current=mergePendingTasks(cloud.pendingTasks,local.pendingTasks);
+    // Recover missing tasks from the backup. Current task states take precedence.
+    const tasks={...recovery,...current};
+    const localHas=Object.keys(local.days).length||local.notes.length||local.intent;
+    const differs=agendaWithoutTasks(local)!==agendaWithoutTasks(cloud);
+    const needsChoice=localHas&&differs&&(localStorage.getItem(dirtyKey)||!localStorage.getItem('liliana-agenda-cloud-seen'));
+    db=cloud;
+    if(needsChoice){
+      if(confirm('Hay anotaciones locales distintas de la nube. ¿Conservar las locales y añadir los datos de la nube que falten? Pulsa Cancelar para usar las anotaciones de la nube. Los pendientes se combinan en ambos casos.')){
+        localStorage.setItem('liliana-agenda-conflict-cloud',JSON.stringify(cloud));
+        db={...cloud,...local,days:{...cloud.days,...local.days},notes:[...cloud.notes,...local.notes.filter(n=>!cloud.notes.some(r=>JSON.stringify(r)===JSON.stringify(n)))]};
+      }else{
+        localStorage.setItem(localConflictBackup,JSON.stringify(local));
+      }
+    }
+    if(Object.keys(tasks).length||cloud.pendingTasks||local.pendingTasks)db={...db,pendingTasks:tasks};
+    pending=JSON.stringify(db)!==JSON.stringify(cloud);
+  }else{
+    db={...db,pendingTasks:{...recovery,...db.pendingTasks}};
+    pending=true;
+  }
+  if(pending)localStorage.setItem(dirtyKey,'1');
+  else localStorage.removeItem(dirtyKey);
+  localStorage.setItem('liliana-agenda-v1',JSON.stringify(db));
+  localStorage.setItem(taskRecoveryKey,'1');
+  localStorage.setItem('liliana-agenda-cloud-seen','1');
+  ready=true;
+  $('agendaLogin').hidden=true;
+  $('cloudStatus').textContent='✓ Conectada';
+  render();
+  if(pending)await flushCloud();
+  return true;
+}
 $('loginForm').onsubmit=async e=>{e.preventDefault();$('loginMessage').textContent='Conectando…';try{if(!client)throw Error();let {data,error}=await client.auth.signInWithPassword({email:$('loginEmail').value.trim(),password:$('loginPassword').value});$('loginPassword').value='';if(error||!await enterAgenda(data.session))throw Error();}catch{$('loginMessage').textContent='No se pudo entrar. Revisa tu contraseña y conexión.'}};
 $('logout').onclick=async()=>{await flushCloud();if(pending){alert('Hay cambios pendientes de sincronizar. Intenta nuevamente con Internet.');return}ready=false;owner=null;await client.auth.signOut();$('agendaLogin').hidden=false;};
 window.addEventListener('online',()=>{if(ready)flushCloud()});
